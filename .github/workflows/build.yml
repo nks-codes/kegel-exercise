@@ -1,1 +1,126 @@
+name: Build Kegel Reminder
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Phone-friendly helper: if you uploaded a ZIP to the repo root, unpack it.
+      - name: Unpack uploaded ZIP (if any)
+        id: unpack
+        run: |
+          shopt -s nullglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -gt 0 ]; then
+            for z in "${zips[@]}"; do
+              echo "Unpacking $z"
+              unzip -o "$z"
+              rm -f "$z"
+            done
+          fi
+          if [ -f pubspec.yaml ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "No project found yet. Upload the project ZIP to the repository root."
+          fi
+
+      - name: Set up Java
+        if: steps.unpack.outputs.ready == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter
+        if: steps.unpack.outputs.ready == 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Flutter version
+        if: steps.unpack.outputs.ready == 'true'
+        run: flutter --version
+
+      # Creates the android/ folder ONCE with the permanent application ID.
+      - name: Create Android scaffold (only if android/ is missing)
+        if: steps.unpack.outputs.ready == 'true'
+        run: |
+          if [ ! -d android ]; then
+            flutter create --platforms=android --org com.ncodes --project-name kegelreminder /tmp/scaffold
+            cp -r /tmp/scaffold/android ./android
+            sed -i 's/android:label="kegelreminder"/android:label="Kegel Reminder"/' android/app/src/main/AndroidManifest.xml
+            echo "Android scaffold created."
+          else
+            echo "android/ already exists - leaving it alone."
+          fi
+
+      # Saves the unpacked files and android/ folder back into the repository.
+      - name: Commit unpacked files
+        if: steps.unpack.outputs.ready == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Nothing new to commit."
+          else
+            git commit -m "Add project files (unpacked by workflow)"
+            git push || echo "WARNING: could not push. Build continues anyway."
+          fi
+
+      - name: Check application ID is unchanged
+        if: steps.unpack.outputs.ready == 'true'
+        run: |
+          if ! grep -q 'com.ncodes.kegelreminder' android/app/build.gradle*; then
+            echo "ERROR: application ID is not com.ncodes.kegelreminder"
+            exit 1
+          fi
+          echo "Application ID OK: com.ncodes.kegelreminder"
+
+      - name: Get packages
+        if: steps.unpack.outputs.ready == 'true'
+        run: flutter pub get
+
+      - name: Analyze
+        if: steps.unpack.outputs.ready == 'true'
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run tests
+        if: steps.unpack.outputs.ready == 'true'
+        run: flutter test
+
+      - name: Build APK
+        if: steps.unpack.outputs.ready == 'true'
+        run: flutter build apk --release
+
+      - name: Show permissions in the built APK (information only)
+        if: steps.unpack.outputs.ready == 'true'
+        continue-on-error: true
+        run: |
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | tail -n 1)
+          if [ -n "$AAPT" ]; then
+            "$AAPT" dump permissions build/app/outputs/flutter-apk/app-release.apk
+          else
+            echo "aapt not found - skipped."
+          fi
+
+      - name: Upload APK
+        if: steps.unpack.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kegel-reminder-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 30
 
